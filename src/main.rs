@@ -259,13 +259,18 @@ fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+/// Returns the icon for the title bar and taskbar, or an empty one if the embedded picture cannot be decoded.
+fn window_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../packaging/linux/icons/b-for-bundle-128.png")).unwrap_or_default()
+}
+
 /// Opens the window.
 ///
 /// # Errors
 /// Returns an error when no graphics context can be created.
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 680.0]).with_min_inner_size([640.0, 480.0]).with_drag_and_drop(true).with_app_id("b-for-bundle"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 680.0]).with_min_inner_size([640.0, 480.0]).with_drag_and_drop(true).with_app_id("b-for-bundle").with_icon(window_icon()),
         ..Default::default()
     };
     eframe::run_native(NAME, options, Box::new(|cc| { install_fonts(&cc.egui_ctx); Ok(Box::new(BundleApp::new())) }))
@@ -275,6 +280,13 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
     use std::fs;
+
+    /// The embedded window icon is a PNG that decodes, so the window never falls back to an empty icon.
+    #[test]
+    fn window_icon_decodes() {
+        let icon = window_icon();
+        assert_eq!((icon.width, icon.height), (128, 128));
+    }
 
     /// Draws the page once headless and returns every text it laid out.
     fn texts(app: &mut BundleApp) -> Vec<String> {

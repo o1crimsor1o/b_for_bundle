@@ -1,5 +1,25 @@
 # Cargo build output
 /target/
+*.pdb
+
+# Package builds (make deb / rpm / aur)
+/dist/
+
+# Local Arch package builds
+/packaging/arch/src/
+/packaging/arch/pkg/
+/packaging/arch/b_for_bundle/
+/packaging/arch/*.pkg.tar.*
+/packaging/arch/*.log
+
+# Debian package staging and helper files
+/debian/.debhelper/
+/debian/debhelper-build-stamp
+/debian/files
+/debian/*.substvars
+/debian/*.debhelper
+/debian/b-for-bundle/
+/debian/tmp/
 
 # Rust development tools
 *.rs.bk

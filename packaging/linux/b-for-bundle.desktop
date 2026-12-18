@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=B for Bundle
+GenericName=BA2 Bundler
+Comment=Pack several loose-file Fallout 76 mods into one BA2
+Exec=b-for-bundle
+Icon=b-for-bundle
+Terminal=false
+Categories=Game;
+Keywords=Fallout;Fallout 76;mods;BA2;archive;bundle;
+StartupWMClass=b-for-bundle

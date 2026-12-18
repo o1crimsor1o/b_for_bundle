@@ -1,0 +1,33 @@
+Source: b-for-bundle
+Section: utils
+Priority: optional
+Maintainer: o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>
+Build-Depends:
+ debhelper-compat (= 13),
+Rules-Requires-Root: no
+Homepage: https://github.com/o1crimsor1o/b_for_bundle
+
+Package: b-for-bundle
+Architecture: amd64
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+ hicolor-icon-theme,
+ libegl1,
+ libgl1,
+ libxkbcommon0,
+ xdg-desktop-portal,
+Recommends:
+ libwayland-client0,
+ libwayland-cursor0,
+ libwayland-egl1,
+ libx11-6,
+ libxcursor1,
+ libxi6,
+ libxkbcommon-x11-0,
+ libxrandr2,
+ zenity,
+Description: Pack loose-file Fallout 76 mods into one BA2
+ B for Bundle is a desktop app that merges several loose-file Fallout 76 mods
+ into one shared BA2 archive, in load order, and shows which files each mod
+ overrides before it builds.

@@ -57,6 +57,23 @@ make install PREFIX="$HOME/.local"   # Linux
 
 On Windows without `make`, run `cargo build --release`.
 
+### Windows program from Linux
+
+`make windows` writes `target/x86_64-pc-windows-msvc/release/b-for-bundle.exe`. It needs
+[cargo-xwin](https://github.com/rust-cross/cargo-xwin), Clang and LLD, and the Rust target from
+`rustup target add x86_64-pc-windows-msvc`.
+
+### Linux packages
+
+Each command builds a package of the last commit into `dist/`; uncommitted changes are left out. The Rust toolchain comes
+from rustup in every case.
+
+| Command | Package | Needs |
+| --- | --- | --- |
+| `make deb` | Debian, Ubuntu | `build-essential`, `debhelper`, `devscripts` |
+| `make rpm` | Fedora | `rpm-build`, `gcc`, `make` |
+| `make aur` | Arch, CachyOS | `base-devel` |
+
 ## License
 
 MIT; see [LICENSE](LICENSE). The BA2 code in `src/ba2.rs` comes from B for Brahmin, under the same license.

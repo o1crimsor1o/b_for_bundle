@@ -7,6 +7,9 @@
   change must keep: member order is load order, member folders are only read, nothing is half-written.
 - `src/ba2.rs`: BA2 reading and writing, copied from B for Brahmin's `src/ba2.rs`. Port fixes between the two copies by hand.
 - `src/main.rs`: the eframe/egui window. It only draws and calls the library; builds run on a worker thread.
+- `packaging/` and `debian/`: the Linux packages. `packaging/build-package.sh` builds them from the committed HEAD and is copied
+  from B for Brahmin Downloader; port fixes between the copies by hand. `debian/` stays at the top because Debian's tools only look there.
+- `packaging/linux/icons/`: the badge from the branding repository with a parcel glyph. The window embeds the 128px one.
 
 ## Platforms
 
@@ -31,4 +34,5 @@ depends on one platform behind `#[cfg(unix)]` or `#[cfg(target_os = "linux")]` w
 ## Branches and releases
 
 Work happens on `development`; `main` changes only through pull requests from it. On a release, bump the version in
-`Cargo.toml` together with a new `CHANGELOG.md` entry, and tag the merge commit on `main` as `vX.Y.Z`.
+`Cargo.toml`, `packaging/rpm/b-for-bundle.spec` and `debian/changelog` (`make deb` and `make rpm` refuse a mismatch) together
+with a new `CHANGELOG.md` entry, and tag the merge commit on `main` as `vX.Y.Z`.

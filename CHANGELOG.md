@@ -10,3 +10,6 @@ Newest version first. The version number in Cargo.toml is bumped together with e
 - Bundle recipes (name, members, output folder) are saved and opened as JSON, so a bundle can be rebuilt after a member changes.
 - Builds run in the background and never leave half-written archives: archives they replace are put back if anything fails.
 - Runs on Windows and Linux; CI checks both.
+- `make windows` cross-compiles the Windows program from Linux, and `make deb`, `make rpm` and `make aur` build Linux packages
+  into `dist/`. `make install` and the packages add a menu entry with an icon.
+- The window and the menu entry show the Brahmin badge with a parcel.
