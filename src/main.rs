@@ -1,8 +1,8 @@
 //! The B for Bundle desktop app (eframe/egui), for Windows and Linux.
 //!
 //! This file only draws: every rule about what goes into a bundle lives in [`b_for_bundle::bundle`]. The window edits one
-//! [`Recipe`] (name, member folders in load order, output folder), shows the [`Plan`] for it, and runs [`bundle::build`] on a
-//! worker thread so packing a large bundle never freezes the window.
+//! [`Recipe`] (name, member folders in load order, output folder), shows the [`Plan`] for it, and runs both [`bundle::plan`] and
+//! [`bundle::build`] on worker threads so large mods never freeze the window.
 
 // Release builds on Windows start without a console window; debug builds keep it for panics and logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -14,8 +14,8 @@ use std::{path::PathBuf, sync::mpsc, thread};
 /// The window title and the name shown in the header.
 const NAME: &str = "B for Bundle";
 
-/// How often the window wakes while a build runs, to pick up its result.
-const BUILD_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+/// How often the window wakes while a worker thread runs, to pick up its result.
+const WORKER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// One change to the member list, collected while drawing and applied afterwards so the list is not borrowed twice.
 enum MemberAction {
@@ -38,8 +38,14 @@ struct BundleApp {
     /// The plan for the current members, or why there is none; `None` means the members changed and it is worked out again on the
     /// next frame.
     plan: Option<Result<Plan, String>>,
+    /// The running plan's result channel. Dropping it abandons that plan, so one for an older member list is never shown.
+    planning: Option<mpsc::Receiver<Result<Plan, String>>>,
     /// The running build's result channel; `Some` while a build runs, which also locks the controls.
     building: Option<mpsc::Receiver<Result<Built, String>>>,
+    /// Whether the last finished build succeeded.
+    built_ok: bool,
+    /// Whether the window closes when the running build has succeeded, because the user asked to close it meanwhile.
+    closing: bool,
     /// The last message for the status bar.
     notice: String,
 }
@@ -47,22 +53,30 @@ struct BundleApp {
 impl BundleApp {
     /// Returns an app with an empty recipe.
     fn new() -> Self {
-        Self { recipe: Recipe::default(), recipe_path: None, replace: false, plan: None, building: None, notice: "Add the mod folders to bundle, in load order.".into() }
+        Self { recipe: Recipe::default(), recipe_path: None, replace: false, plan: None, planning: None, building: None, built_ok: false, closing: false, notice: "Add the mod folders to bundle, in load order.".into() }
     }
 
-    /// Adds folders as members at the end of the load order, skipping any already listed, and marks the plan for a refresh.
+    /// Forgets the plan and abandons a running one, so the next frame works it out again.
+    fn refresh_plan(&mut self) {
+        self.plan = None;
+        self.planning = None;
+    }
+
+    /// Adds folders as members at the end of the load order and marks the plan for a refresh. Anything that is not a folder or is
+    /// already listed is skipped, and the status bar says so.
     fn add_members(&mut self, folders: impl IntoIterator<Item = PathBuf>) {
-        let mut added = 0;
+        let (mut added, mut listed, mut other) = (0, 0, 0);
         for folder in folders {
-            if folder.is_dir() && !self.recipe.members.contains(&folder) {
-                self.recipe.members.push(folder);
-                added += 1;
-            }
+            if !folder.is_dir() { other += 1; }
+            else if self.recipe.members.contains(&folder) { listed += 1; }
+            else { self.recipe.members.push(folder); added += 1; }
         }
-        if added > 0 {
-            self.plan = None;
-            self.notice = format!("Added {added} mod folder(s).");
-        }
+        if added > 0 { self.refresh_plan(); }
+        let mut notes = Vec::new();
+        if added > 0 { notes.push(format!("Added {added} mod folder(s).")); }
+        if listed > 0 { notes.push(format!("Skipped {listed} already in the list.")); }
+        if other > 0 { notes.push(format!("Skipped {other} that are not folders; unpack a mod's archive first.")); }
+        if !notes.is_empty() { self.notice = notes.join(" "); }
     }
 
     /// Applies one member-list change and marks the plan for a refresh. Out-of-range indexes are ignored.
@@ -74,7 +88,7 @@ impl BundleApp {
             MemberAction::Remove(index) if index < members.len() => { members.remove(index); }
             _ => return,
         }
-        self.plan = None;
+        self.refresh_plan();
     }
 
     /// Takes folders dropped onto the window as new members.
@@ -92,16 +106,48 @@ impl BundleApp {
         self.notice = format!("Building {}…", bundle::general_name(&self.recipe.name));
     }
 
+    /// Starts a plan on a worker thread when there is none, or picks up a finished one. Asks for another frame while it still runs.
+    fn poll_plan(&mut self, ctx: &egui::Context) {
+        if self.plan.is_some() || self.recipe.members.is_empty() { return; }
+        let receiver = self.planning.get_or_insert_with(|| {
+            let (sender, receiver) = mpsc::channel();
+            let members = self.recipe.members.clone();
+            thread::spawn(move || { let _ = sender.send(bundle::plan(&members).map_err(|error| format!("{error:#}"))); });
+            receiver
+        });
+        self.plan = match receiver.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => { ctx.request_repaint_after(WORKER_POLL); return; }
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err("Reading the mod folders stopped unexpectedly.".into())),
+        };
+        self.planning = None;
+    }
+
+    /// Keeps the window open while a build runs, since closing it would stop the build halfway and leave its staging folder behind.
+    /// The window closes by itself once the build has succeeded; after a failure it stays open to show the error.
+    fn handle_close(&mut self, ctx: &egui::Context) {
+        if self.building.is_some() {
+            if ctx.input(|input| input.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.closing = true;
+                self.notice = "Finishing the build, then closing…".into();
+            }
+        } else if std::mem::take(&mut self.closing) && self.built_ok {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
     /// Picks up a finished build's result, if there is one, and asks for another frame while it still runs.
     fn poll_build(&mut self, ctx: &egui::Context) {
         let Some(receiver) = &self.building else { return };
         match receiver.try_recv() {
             Ok(result) => {
                 self.building = None;
+                self.built_ok = result.is_ok();
                 self.notice = match result { Ok(built) => built.summary(), Err(error) => format!("Could not build the bundle: {error}") };
             }
-            Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(BUILD_POLL),
-            Err(mpsc::TryRecvError::Disconnected) => { self.building = None; self.notice = "The build stopped unexpectedly.".into(); }
+            Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(WORKER_POLL),
+            Err(mpsc::TryRecvError::Disconnected) => { self.building = None; self.built_ok = false; self.notice = "The build stopped unexpectedly.".into(); }
         }
     }
 
@@ -111,7 +157,7 @@ impl BundleApp {
         match Recipe::load(&path) {
             Ok(recipe) => {
                 self.recipe = recipe;
-                self.plan = None;
+                self.refresh_plan();
                 self.notice = format!("Opened {}", path.display());
                 self.recipe_path = Some(path);
             }
@@ -173,7 +219,7 @@ impl BundleApp {
                 if ui.button("Add folders…").clicked() {
                     if let Some(folders) = rfd::FileDialog::new().pick_folders() { self.add_members(folders); }
                 }
-                if !self.recipe.members.is_empty() && ui.button("Clear").clicked() { self.recipe.members.clear(); self.plan = None; }
+                if !self.recipe.members.is_empty() && ui.button("Clear").clicked() { self.recipe.members.clear(); self.refresh_plan(); }
             });
             ui.weak("Load order runs top to bottom: a later mod wins a file an earlier one also has. You can also drop folders onto the window.");
             self.member_list(ui);
@@ -207,33 +253,50 @@ impl BundleApp {
         if let Some(action) = action { self.apply(action); }
     }
 
-    /// Draws what a build will pack, working the plan out again first when the members changed.
+    /// Draws what a build will pack, or that the mod folders are still being read.
     fn plan_view(&mut self, ui: &mut egui::Ui) {
         if self.recipe.members.is_empty() { return; }
-        if self.plan.is_none() { self.plan = Some(bundle::plan(&self.recipe.members).map_err(|error| format!("{error:#}"))); }
+        self.poll_plan(&ui.ctx().clone());
+        let mut refresh = false;
         ui.horizontal(|ui| {
             ui.heading("Contents");
-            if ui.small_button("Check again").on_hover_text("Read the mod folders again after changing them").clicked() { self.plan = None; }
+            if ui.small_button("Check again").on_hover_text("Read the mod folders again after changing them").clicked() { refresh = true; }
         });
         match &self.plan {
             Some(Ok(plan)) => {
                 ui.label(format!("{} file(s): {} general, {} texture(s). {} path(s) provided by more than one mod.", plan.files.len(), plan.general_count(), plan.texture_count(), plan.overrides.len()));
+                if !plan.loose_only.is_empty() {
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("The game will not load {} plugin or archive file(s) from inside a bundle: {}", plan.loose_only.len(), shortened(&plan.loose_only)));
+                }
                 if !plan.overrides.is_empty() {
                     let member_name = |index: usize| self.recipe.members.get(index).and_then(|path| path.file_name()).map_or_else(|| "?".to_string(), |name| name.to_string_lossy().into_owned());
                     egui::CollapsingHeader::new(format!("Overridden files ({})", plan.overrides.len())).show(ui, |ui| {
-                        egui::ScrollArea::vertical().id_salt("overrides").max_height(200.0).show(ui, |ui| {
-                            for entry in &plan.overrides {
+                        // Only the rows in view are laid out: big mods can override tens of thousands of files. That needs rows of one
+                        // height, so a long line is cut short and shown whole on hover.
+                        let height = ui.text_style_height(&egui::TextStyle::Body);
+                        egui::ScrollArea::vertical().id_salt("overrides").max_height(200.0).show_rows(ui, height, plan.overrides.len(), |ui, rows| {
+                            for entry in &plan.overrides[rows] {
                                 let losers: Vec<String> = entry.overridden.iter().map(|index| member_name(*index)).collect();
-                                ui.label(format!("{}: {} wins over {}", entry.path, member_name(entry.winner), losers.join(", ")));
+                                ui.add(egui::Label::new(format!("{}: {} wins over {}", entry.path, member_name(entry.winner), losers.join(", "))).truncate());
                             }
                         });
                     });
                 }
             }
             Some(Err(error)) => { ui.colored_label(ui.visuals().warn_fg_color, error); }
-            None => {}
+            None => { ui.horizontal(|ui| { ui.spinner(); ui.label("Reading the mod folders…"); }); }
         }
+        if refresh { self.refresh_plan(); }
     }
+}
+
+/// Returns the first few names joined with commas, and how many more there are.
+fn shortened(names: &[String]) -> String {
+    /// How many names are written out.
+    const SHOWN: usize = 5;
+    let mut text = names[..names.len().min(SHOWN)].join(", ");
+    if names.len() > SHOWN { text.push_str(&format!(" and {} more", names.len() - SHOWN)); }
+    text
 }
 
 impl eframe::App for BundleApp {
@@ -242,6 +305,7 @@ impl eframe::App for BundleApp {
         let ctx = ui.ctx().clone();
         self.handle_dropped_files(&ctx);
         self.poll_build(&ctx);
+        self.handle_close(&ctx);
         egui::Panel::top("header").show(ui, |ui| {
             ui.add_space(4.0);
             ui.heading(RichText::new(NAME.to_uppercase()).strong());
@@ -298,6 +362,27 @@ mod tests {
         output.shapes.iter().filter_map(|clipped| match &clipped.shape { egui::Shape::Text(text) => Some(text.galley.text().to_string()), _ => None }).collect()
     }
 
+    /// Draws the page until its plan has arrived from the worker thread and returns the texts of the last frame.
+    fn settled_texts(app: &mut BundleApp) -> Vec<String> {
+        for _ in 0..500 {
+            let shown = texts(app);
+            if app.plan.is_some() { return shown; }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the plan never arrived");
+    }
+
+    /// Runs one frame of `handle_close`, with a close request from the user if `asked`, and returns the close commands it sent.
+    /// egui sends commands of its own, such as the theme, which are left out.
+    fn close_commands(app: &mut BundleApp, asked: bool) -> Vec<egui::ViewportCommand> {
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        if asked { input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close); }
+        let mut output = ctx.run_ui(input, |ui| app.handle_close(&ui.ctx().clone()));
+        output.textures_delta.clear();
+        output.viewport_output.into_values().flat_map(|viewport| viewport.commands).filter(|command| matches!(command, egui::ViewportCommand::Close | egui::ViewportCommand::CancelClose)).collect()
+    }
+
     /// Returns a fresh scratch folder for one test.
     fn scratch(label: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!("b-for-bundle-gui-{label}-{}", std::process::id()));
@@ -317,12 +402,13 @@ mod tests {
         let mut app = BundleApp::new();
         app.add_members([dir.join("Rocks"), dir.join("Fixes"), dir.join("Rocks"), dir.join("missing")]);
         assert_eq!(app.recipe.members, [dir.join("Rocks"), dir.join("Fixes")], "duplicates and non-folders are skipped");
-        let shown = texts(&mut app);
+        assert_eq!(app.notice, "Added 2 mod folder(s). Skipped 1 already in the list. Skipped 1 that are not folders; unpack a mod's archive first.");
+        let shown = settled_texts(&mut app);
         assert!(shown.iter().any(|text| text.contains("1 path(s) provided by more than one mod")), "{shown:?}");
         app.apply(MemberAction::Up(1));
         assert!(app.plan.is_none(), "reordering asks for a new plan");
         assert_eq!(app.recipe.members, [dir.join("Fixes"), dir.join("Rocks")]);
-        texts(&mut app);
+        settled_texts(&mut app);
         let Some(Ok(plan)) = &app.plan else { panic!("no plan") };
         assert_eq!(plan.overrides[0].winner, 1, "Rocks is now last, so it wins");
         app.apply(MemberAction::Down(1));
@@ -330,6 +416,81 @@ mod tests {
         app.apply(MemberAction::Remove(0));
         assert_eq!(app.recipe.members, [dir.join("Rocks")]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A plan that is still running when the members change is abandoned, so it never shows for the new list.
+    #[test]
+    fn a_plan_for_an_older_member_list_is_never_shown() {
+        let dir = scratch("stale-plan");
+        for name in ["A", "B"] {
+            fs::create_dir_all(dir.join(name)).unwrap();
+            fs::write(dir.join(name).join(format!("{name}.nif")), name).unwrap();
+        }
+        let mut app = BundleApp::new();
+        app.add_members([dir.join("A")]);
+        app.poll_plan(&egui::Context::default());
+        app.add_members([dir.join("B")]);
+        assert!(app.planning.is_none() && app.plan.is_none());
+        settled_texts(&mut app);
+        assert_eq!(app.plan.as_ref().unwrap().as_ref().unwrap().files.len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The page warns about plugins and archives, which the game does not load from a bundle.
+    #[test]
+    fn plugins_in_a_mod_show_a_warning() {
+        let dir = scratch("plugin");
+        fs::create_dir_all(dir.join("A")).unwrap();
+        fs::write(dir.join("A/Foo.esm"), "x").unwrap();
+        let mut app = BundleApp::new();
+        app.add_members([dir.join("A")]);
+        let shown = settled_texts(&mut app);
+        assert!(shown.iter().any(|text| text.contains("will not load 1 plugin or archive file(s)") && text.contains("Foo.esm")), "{shown:?}");
+        assert_eq!(shortened(&["a", "b", "c", "d", "e", "f", "g"].map(String::from)), "a, b, c, d, e and 2 more");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Closing the window waits for a running build, then goes through if it succeeded and is dropped if it failed.
+    #[test]
+    fn closing_waits_for_a_running_build() {
+        for (succeeded, after) in [(true, vec![egui::ViewportCommand::Close]), (false, vec![])] {
+            let mut app = BundleApp::new();
+            assert_eq!(close_commands(&mut app, true), [], "an idle window closes as usual");
+            let (_sender, receiver) = mpsc::channel();
+            app.building = Some(receiver);
+            assert_eq!(close_commands(&mut app, true), [egui::ViewportCommand::CancelClose]);
+            assert_eq!(close_commands(&mut app, false), []);
+            app.building = None;
+            app.built_ok = succeeded;
+            assert_eq!(close_commands(&mut app, false), after);
+            assert!(!app.closing);
+        }
+    }
+
+    /// Only the overridden files in view are laid out, so a long list does not slow every frame down.
+    #[test]
+    fn a_long_override_list_draws_only_the_rows_in_view() {
+        let mut app = BundleApp::new();
+        app.recipe.members = vec!["/a".into(), "/b".into()];
+        let overrides = (0..5000).map(|n| bundle::Override { path: format!("meshes/{n}.nif"), winner: 1, overridden: vec![0] }).collect();
+        app.plan = Some(Ok(Plan { overrides, ..Plan::default() }));
+        let ctx = egui::Context::default();
+        let mut rows = 0;
+        // The first frames find the collapsed header and open it.
+        let mut click = None;
+        for time in 0..20 {
+            let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0))), time: Some(f64::from(time)), ..Default::default() };
+            if let Some(pos) = click.take() {
+                input.events.push(egui::Event::PointerMoved(pos));
+                for pressed in [true, false] { input.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }); }
+            }
+            let mut output = ctx.run_ui(input, |ui| { egui::CentralPanel::default().show(ui, |ui| app.content(ui)); });
+            output.textures_delta.clear();
+            let drawn: Vec<(String, egui::Pos2)> = output.shapes.iter().filter_map(|clipped| match &clipped.shape { egui::Shape::Text(text) => Some((text.galley.text().to_string(), text.pos)), _ => None }).collect();
+            rows = drawn.iter().filter(|(text, _)| text.contains("wins over")).count();
+            if time == 2 { click = drawn.iter().find(|(text, _)| text.starts_with("Overridden files")).map(|(_, pos)| *pos + egui::vec2(5.0, 5.0)); }
+        }
+        assert!((1..50).contains(&rows), "{rows} rows drawn");
     }
 
     /// The page explains a bad name and shows the archive names for a good one.

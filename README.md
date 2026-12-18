@@ -40,16 +40,22 @@ one of the mods changes; tick **Replace** to build over the archives from last t
 - `Thumbs.db`, `desktop.ini` and `.DS_Store` are skipped.
 - A mod folder may not contain symbolic links, or two files that differ only in letter case.
 - One build can hold up to 1 GiB of files, and one file up to 512 MiB.
+- Files are compressed or not as in the game's own archives. Sound, music, voices, menus, string tables and everything under
+  `Interface`, `Programs`, `Sound`, `Music`, `Strings`, `Scripts`, `Misc` and `ShadersFX` are stored uncompressed. Meshes, materials,
+  animations, textures and the rest are compressed.
+- Plugins (`.esm`, `.esp`, `.esl`) and `.ba2` files are packed too, but the window warns about them: the game does not load them
+  from inside a bundle. Keep mods that need them out of the bundle.
 
 ### Safety
 
 The mod folders are only read. Archives are built in a hidden folder inside the output folder and moved into place only when
-they are complete. An archive they replace is set aside first and put back if anything fails.
+they are complete. An archive they replace is set aside first and put back if anything fails. Closing the window during a build
+finishes the build first.
 
 ## Build from source
 
-You need the Rust toolchain from [rustup](https://rustup.rs/). On Linux, eframe also needs the X11/Wayland and GTK
-development packages (`libxkbcommon-dev` and `libgtk-3-dev` on Debian and Ubuntu).
+You need the Rust toolchain from [rustup](https://rustup.rs/) and, on Linux, a C compiler and linker (`build-essential` on Debian
+and Ubuntu, `base-devel` on Arch). No development packages are needed: the app finds the desktop's own libraries when it starts.
 
 ```sh
 make              # target/release/b-for-bundle (b-for-bundle.exe on Windows)

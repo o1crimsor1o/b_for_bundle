@@ -1,7 +1,7 @@
 //! B for Bundle: pack several loose-file Fallout 76 mods into one shared BA2.
 //!
 //! The library holds all the logic and the `b-for-bundle` binary only draws it, so everything here can be tested without a window.
-//! [`bundle`] merges the member folders and builds the archives; [`ba2`] reads and writes the BA2 format.
+//! [`bundle`] merges the member folders and builds the archives; [`ba2`] writes the BA2 format.
 //!
 //! The app never touches the game folder or a mod manager's state. It reads the member folders and writes only the bundle's own
 //! archives (and a short-lived staging folder) into the output folder the user picks.
