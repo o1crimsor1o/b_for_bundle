@@ -1,0 +1,54 @@
+# B for Bundle
+
+Pack several loose-file Fallout 76 mods into one shared BA2, on Windows and Linux.
+
+Fewer archives keep the game's INI archive lists short, and one archive loads faster than many loose files. B for Bundle is
+the bundler that used to live in [B for Brahmin](https://github.com/o1crimsor1o/b_for_brahmin), as an app of its own: it reads
+mod folders and writes archives, and never touches the game folder or a mod manager's files.
+
+## Make a bundle
+
+1. Type a **Bundle name**, such as `Scenery`.
+2. **Choose…** the output folder the archives go to.
+3. **Add folders…** for each mod, or drop the folders onto the window. Order them with the arrows: load order runs top to
+   bottom, so a later mod wins a file that an earlier one also has.
+4. Check **Contents**: it counts the files and lists every file one mod overrides in another.
+5. **Build bundle**.
+
+You get `Scenery - Bundle.ba2` and, when the mods have DDS textures, `Scenery - Bundle - Textures.ba2`. Add both to your mod
+manager, or list them in `sResourceArchive2List` in `Fallout76Custom.ini` yourself, and turn the original loose mods off so
+their files are not loaded twice.
+
+**Save recipe** keeps the name, the mods and the output folder in a small JSON file. Open it again to rebuild the bundle after
+one of the mods changes; tick **Replace** to build over the archives from last time.
+
+### What goes in
+
+- A mod with a `Data` folder at its top is packed from inside it, so `Rocks/Data/Meshes/rock.nif` and `Rocks/Meshes/rock.nif`
+  both end up as `meshes/rock.nif`. Files next to that `Data` folder (a readme, say) are left out.
+- Paths are compared without letter case and with either slash, as the game does.
+- `Thumbs.db`, `desktop.ini` and `.DS_Store` are skipped.
+- A mod folder may not contain symbolic links, or two files that differ only in letter case.
+- One build can hold up to 1 GiB of files, and one file up to 512 MiB.
+
+### Safety
+
+The mod folders are only read. Archives are built in a hidden folder inside the output folder and moved into place only when
+they are complete. An archive they replace is set aside first and put back if anything fails.
+
+## Build from source
+
+You need the Rust toolchain from [rustup](https://rustup.rs/). On Linux, eframe also needs the X11/Wayland and GTK
+development packages (`libxkbcommon-dev` and `libgtk-3-dev` on Debian and Ubuntu).
+
+```sh
+make              # target/release/b-for-bundle (b-for-bundle.exe on Windows)
+make check        # what CI runs: Clippy, tests, doc tests, documentation coverage
+make install PREFIX="$HOME/.local"   # Linux
+```
+
+On Windows without `make`, run `cargo build --release`.
+
+## License
+
+MIT; see [LICENSE](LICENSE). The BA2 code in `src/ba2.rs` comes from B for Brahmin, under the same license.

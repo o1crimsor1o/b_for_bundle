@@ -1,0 +1,17 @@
+# Cargo build output
+/target/
+
+# Rust development tools
+*.rs.bk
+rustc-ice-*.txt
+
+# Local environment files
+.env
+.env.*
+
+# OS metadata and editor swap files
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo

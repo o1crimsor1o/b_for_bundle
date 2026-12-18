@@ -1,0 +1,40 @@
+# Runs the same checks as `make check` on Linux and Windows for every push and pull request, and uploads the release binaries.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # eframe's Linux backends link against these at build time.
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgtk-3-dev
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked --all-targets
+      - name: Doc tests
+        run: cargo test --locked --doc
+      - name: Documentation coverage
+        run: cargo rustdoc --locked --lib -- -D warnings -D missing_docs
+      - name: Release build
+        run: cargo build --locked --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: b-for-bundle-${{ runner.os }}
+          path: |
+            target/release/b-for-bundle
+            target/release/b-for-bundle.exe
+          if-no-files-found: error

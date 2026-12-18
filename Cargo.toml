@@ -1,0 +1,27 @@
+[package]
+name = "b-for-bundle"
+version = "0.1.0"
+edition = "2021"
+description = "Pack several loose-file Fallout 76 mods into one shared BA2, on Windows and Linux"
+license = "MIT"
+repository = "https://github.com/o1crimsor1o/b_for_bundle"
+
+[lib]
+name = "b_for_bundle"
+path = "src/lib.rs"
+
+[[bin]]
+name = "b-for-bundle"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+btdx = "0.3.0"
+flate2 = "1"
+lz4_flex = "0.14.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+walkdir = "2"
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+egui = { version = "0.37", default-features = false }
+rfd = "0.18"
