@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/banner.png" alt="B for Bundle: the pink two-headed brahmin badge with a parcel" width="100%"></p>
+
 # B for Bundle
 
 Pack several loose-file Fallout 76 mods into one shared BA2, on Windows and Linux.
