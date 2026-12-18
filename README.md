@@ -6,6 +6,14 @@ Fewer archives keep the game's INI archive lists short, and one archive loads fa
 the bundler that used to live in [B for Brahmin](https://github.com/o1crimsor1o/b_for_brahmin), as an app of its own: it reads
 mod folders and writes archives, and never touches the game folder or a mod manager's files.
 
+![B for Bundle with three sample mod folders in load order and one overridden file](docs/screenshot.png)
+
+## Which Brahmin app do I need?
+
+Use **B for Bundle** to pack loose-file mods into one BA2. Use [B for Brahmin Manager](https://github.com/o1crimsor1o/b_for_brahmin)
+to choose, arrange and deploy mods, [Item Search](https://github.com/o1crimsor1o/b_for_item_search) to find gear across your
+characters, or [Publisher and Pack Installer](https://github.com/o1crimsor1o/b_for_brahmin_downloader) to share or install a mod pack.
+
 ## Make a bundle
 
 1. Type a **Bundle name**, such as `Scenery`.
