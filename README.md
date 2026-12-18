@@ -60,7 +60,7 @@ On Windows without `make`, run `cargo build --release`.
 ### Windows program from Linux
 
 `make windows` writes `target/x86_64-pc-windows-msvc/release/b-for-bundle.exe`. It needs
-[cargo-xwin](https://github.com/rust-cross/cargo-xwin), Clang and LLD, and the Rust target from
+[cargo-xwin](https://github.com/rust-cross/cargo-xwin), Clang, LLD and `llvm-rc` (from LLVM), and the Rust target from
 `rustup target add x86_64-pc-windows-msvc`.
 
 ### Linux packages

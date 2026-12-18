@@ -12,4 +12,4 @@ Newest version first. The version number in Cargo.toml is bumped together with e
 - Runs on Windows and Linux; CI checks both.
 - `make windows` cross-compiles the Windows program from Linux, and `make deb`, `make rpm` and `make aur` build Linux packages
   into `dist/`. `make install` and the packages add a menu entry with an icon.
-- The window and the menu entry show the Brahmin badge with a parcel.
+- The window, the menu entry and the Windows program file show the Brahmin badge with a parcel.
