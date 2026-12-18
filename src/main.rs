@@ -252,6 +252,13 @@ impl eframe::App for BundleApp {
     }
 }
 
+/// Sets egui's fonts with its monospace font as a fallback for normal text, because only that one has the ↑ and ↓ of the move buttons.
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.families.entry(egui::FontFamily::Proportional).or_default().push("Hack".into());
+    ctx.set_fonts(fonts);
+}
+
 /// Opens the window.
 ///
 /// # Errors
@@ -261,7 +268,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 680.0]).with_min_inner_size([640.0, 480.0]).with_drag_and_drop(true).with_app_id("b-for-bundle"),
         ..Default::default()
     };
-    eframe::run_native(NAME, options, Box::new(|_cc| Ok(Box::new(BundleApp::new()))))
+    eframe::run_native(NAME, options, Box::new(|cc| { install_fonts(&cc.egui_ctx); Ok(Box::new(BundleApp::new())) }))
 }
 
 #[cfg(test)]
@@ -341,5 +348,16 @@ mod tests {
         assert_eq!(app.notice, "Built Pack - Bundle.ba2: 1 file(s) from 1 mod(s), 0 overridden");
         assert!(dir.join("out/Pack - Bundle.ba2").is_file());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The arrows used on the move buttons have a glyph in the normal text font, so they do not show as boxes.
+    #[test]
+    fn arrow_labels_have_glyphs_in_the_normal_font() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        // New fonts are taken up at the start of the next frame.
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_ui| {});
+        output.textures_delta.clear();
+        assert!(ctx.fonts_mut(|fonts| fonts.has_glyphs(&egui::FontId::proportional(14.0), "↑↓")), "the arrows would show as boxes");
     }
 }
