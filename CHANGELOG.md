@@ -17,4 +17,5 @@ Newest version first. The version number in Cargo.toml is bumped together with e
   back. Closing the window waits for a running build.
 - `make windows` cross-compiles the Windows program from Linux, and `make deb`, `make rpm` and `make aur` build Linux packages
   into `dist/`. `make install` and the packages add a menu entry with an icon.
+- The Windows program needs no Visual C++ Redistributable.
 - The window, the menu entry and the Windows program file show the Brahmin badge with a parcel.
