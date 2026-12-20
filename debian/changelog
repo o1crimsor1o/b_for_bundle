@@ -1,0 +1,5 @@
+b-for-bundle (0.1.0+local1) unstable; urgency=medium
+
+  * First package: the B for Bundle desktop app with its menu entry and icon.
+
+ -- o1CRiMSON1o <166033026+o1crimsor1o@users.noreply.github.com>  Fri, 18 Dec 2026 12:00:00 -0500

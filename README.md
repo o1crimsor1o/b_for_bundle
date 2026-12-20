@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/banner.png" alt="B for Bundle: the pink two-headed brahmin badge with a parcel" width="100%"></p>
+
 # B for Bundle
 
 Pack several loose-file Fallout 76 mods into one shared BA2, on Windows and Linux.
@@ -5,6 +7,14 @@ Pack several loose-file Fallout 76 mods into one shared BA2, on Windows and Linu
 Fewer archives keep the game's INI archive lists short, and one archive loads faster than many loose files. B for Bundle is
 the bundler that used to live in [B for Brahmin](https://github.com/o1crimsor1o/b_for_brahmin), as an app of its own: it reads
 mod folders and writes archives, and never touches the game folder or a mod manager's files.
+
+![B for Bundle with three sample mod folders in load order and one overridden file](docs/screenshot.png)
+
+## Which Brahmin app do I need?
+
+Use **B for Bundle** to pack loose-file mods into one BA2. Use [B for Brahmin Manager](https://github.com/o1crimsor1o/b_for_brahmin)
+to choose, arrange and deploy mods, [Item Search](https://github.com/o1crimsor1o/b_for_item_search) to find gear across your
+characters, or [Publisher and Pack Installer](https://github.com/o1crimsor1o/b_for_brahmin_downloader) to share or install a mod pack.
 
 ## Make a bundle
 
@@ -30,16 +40,22 @@ one of the mods changes; tick **Replace** to build over the archives from last t
 - `Thumbs.db`, `desktop.ini` and `.DS_Store` are skipped.
 - A mod folder may not contain symbolic links, or two files that differ only in letter case.
 - One build can hold up to 1 GiB of files, and one file up to 512 MiB.
+- Files are compressed or not as in the game's own archives. Sound, music, voices, menus, string tables and everything under
+  `Interface`, `Programs`, `Sound`, `Music`, `Strings`, `Scripts`, `Misc` and `ShadersFX` are stored uncompressed. Meshes, materials,
+  animations, textures and the rest are compressed.
+- Plugins (`.esm`, `.esp`, `.esl`) and `.ba2` files are packed too, but the window warns about them: the game does not load them
+  from inside a bundle. Keep mods that need them out of the bundle.
 
 ### Safety
 
 The mod folders are only read. Archives are built in a hidden folder inside the output folder and moved into place only when
-they are complete. An archive they replace is set aside first and put back if anything fails.
+they are complete. An archive they replace is set aside first and put back if anything fails. Closing the window during a build
+finishes the build first.
 
 ## Build from source
 
-You need the Rust toolchain from [rustup](https://rustup.rs/). On Linux, eframe also needs the X11/Wayland and GTK
-development packages (`libxkbcommon-dev` and `libgtk-3-dev` on Debian and Ubuntu).
+You need the Rust toolchain from [rustup](https://rustup.rs/) and, on Linux, a C compiler and linker (`build-essential` on Debian
+and Ubuntu, `base-devel` on Arch). No development packages are needed: the app finds the desktop's own libraries when it starts.
 
 ```sh
 make              # target/release/b-for-bundle (b-for-bundle.exe on Windows)
@@ -48,6 +64,23 @@ make install PREFIX="$HOME/.local"   # Linux
 ```
 
 On Windows without `make`, run `cargo build --release`.
+
+### Windows program from Linux
+
+`make windows` writes `target/x86_64-pc-windows-msvc/release/b-for-bundle.exe`. It needs
+[cargo-xwin](https://github.com/rust-cross/cargo-xwin), Clang, LLD and `llvm-rc` (from LLVM), and the Rust target from
+`rustup target add x86_64-pc-windows-msvc`.
+
+### Linux packages
+
+Each command builds a package of the last commit into `dist/`; uncommitted changes are left out. The Rust toolchain comes
+from rustup in every case.
+
+| Command | Package | Needs |
+| --- | --- | --- |
+| `make deb` | Debian, Ubuntu | `build-essential`, `debhelper`, `devscripts` |
+| `make rpm` | Fedora | `rpm-build`, `gcc`, `make` |
+| `make aur` | Arch, CachyOS | `base-devel` |
 
 ## License
 

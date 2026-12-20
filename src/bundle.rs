@@ -11,8 +11,9 @@
 //! - **Member folders are only read.** A member with a `Data` folder at its top is packed from inside that folder, so both
 //!   `Rocks/Data/Meshes/...` and `Rocks/Meshes/...` layouts work.
 //! - **Nothing is half-written.** Archives are built in a hidden staging folder inside the output folder and renamed into place
-//!   only when both are complete. Archives they replace are set aside first and put back if anything fails, and the staging
-//!   folder is removed either way.
+//!   only when both are complete. Archives they replace are set aside first and put back if anything fails. The staging folder is
+//!   removed either way, unless it holds a set-aside archive that could not be put back.
+//! - **Problems show before a build.** [`plan`] makes every check that needs only names and sizes, so the window reports them early.
 
 use crate::ba2;
 use anyhow::{Context, Result};
@@ -37,14 +38,19 @@ const RESERVED_WINDOWS_NAMES: [&str; 22] = [
     "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
+/// Extensions of plugins and archives. They are packed like any other file, but the game only loads them loose in its `Data` folder.
+const LOOSE_ONLY_EXTENSIONS: [&str; 4] = ["ba2", "esm", "esp", "esl"];
+
 /// What to bundle and where: saved and opened as a small JSON file so a bundle can be rebuilt after a member changes.
+///
+/// A recipe must have a name and members, and unknown fields are refused. Otherwise almost any JSON file would open as an empty
+/// recipe, and saving it would overwrite that file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Recipe {
     /// The bundle's name; the archive names are derived from it (see [`general_name`]).
-    #[serde(default)]
     pub name: String,
     /// Member mod folders in load order: a later one wins a file an earlier one also has.
-    #[serde(default)]
     pub members: Vec<PathBuf>,
     /// The folder the archives are written to; `None` until the user picks one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -118,6 +124,8 @@ pub struct PlannedFile {
     pub source: PathBuf,
     /// Index into the recipe's members of the member it comes from.
     pub member: usize,
+    /// Size in bytes when the plan was made.
+    pub size: u64,
 }
 
 /// A path that more than one member provides.
@@ -138,6 +146,8 @@ pub struct Plan {
     pub files: Vec<PlannedFile>,
     /// Paths provided by more than one member, sorted by folded path.
     pub overrides: Vec<Override>,
+    /// Planned plugins and archives, with forward slashes, that the game will not load from inside a bundle.
+    pub loose_only: Vec<String>,
 }
 
 impl Plan {
@@ -184,7 +194,8 @@ impl Built {
 ///
 /// # Errors
 /// Returns an error when there are no members, a member is not a folder, the same folder is listed twice, one member is inside
-/// another, a member contains a symbolic link or two paths that differ only in letter case, or the members have no files at all.
+/// another, a member contains a symbolic link, two `Data` folders or two paths that differ only in letter case, the members have no
+/// files at all, one has a file where another has a folder, or the files have a name or size that cannot be packed.
 pub fn plan(members: &[PathBuf]) -> Result<Plan> {
     anyhow::ensure!(!members.is_empty(), "add at least one mod folder to the bundle");
     let canonical = canonical_members(members)?;
@@ -202,7 +213,7 @@ pub fn plan(members: &[PathBuf]) -> Result<Plan> {
             if let Some(other) = own.insert(key.clone(), relative.clone()) {
                 anyhow::bail!("{} has two files that differ only in letter case: {} and {}", members[index].display(), other.display(), relative.display());
             }
-            let file = PlannedFile { relative, source: item.path().to_path_buf(), member: index };
+            let file = PlannedFile { relative, source: item.path().to_path_buf(), member: index, size: item.metadata()?.len() };
             match chosen.get_mut(&key) {
                 Some((winner, overridden)) => { overridden.push(winner.member); *winner = file; }
                 None => { chosen.insert(key, (file, Vec::new())); }
@@ -210,14 +221,46 @@ pub fn plan(members: &[PathBuf]) -> Result<Plan> {
         }
     }
     anyhow::ensure!(!chosen.is_empty(), "the bundle's mod folders have no files");
+    check_files_and_folders(&chosen, members)?;
     let mut plan = Plan::default();
     for (file, overridden) in chosen.into_values() {
-        if !overridden.is_empty() {
-            plan.overrides.push(Override { path: file.relative.to_string_lossy().replace('\\', "/"), winner: file.member, overridden });
-        }
+        let path = file.relative.to_string_lossy().replace('\\', "/");
+        ba2::validate(Path::new(&path))?;
+        if is_loose_only(&file.relative) { plan.loose_only.push(path.clone()); }
+        if !overridden.is_empty() { plan.overrides.push(Override { path, winner: file.member, overridden }); }
         plan.files.push(file);
     }
+    check_limits(&plan.files)?;
     Ok(plan)
+}
+
+/// Checks that no planned file has the same path as a folder other planned files are in. `chosen` is [`plan`]'s result so far, by
+/// folded path.
+///
+/// # Errors
+/// Returns an error naming the path and both members.
+fn check_files_and_folders(chosen: &BTreeMap<String, (PlannedFile, Vec<usize>)>, members: &[PathBuf]) -> Result<()> {
+    for (key, (file, _)) in chosen {
+        for (at, _) in key.match_indices('/') {
+            let Some((blocker, _)) = chosen.get(&key[..at]) else { continue };
+            anyhow::bail!("{} is a file in {} but a folder in {}", blocker.relative.display(), members[blocker.member].display(), members[file.member].display());
+        }
+    }
+    Ok(())
+}
+
+/// Checks the planned files against the packing limits, so a bundle that is too big is refused before anything is copied.
+///
+/// # Errors
+/// Returns an error when there are too many files, one is too big, or all of them together are.
+fn check_limits(files: &[PlannedFile]) -> Result<()> {
+    anyhow::ensure!(files.len() <= ba2::MAX_ENTRIES, "the bundle has {} files; one build can hold up to {}", files.len(), ba2::MAX_ENTRIES);
+    for file in files {
+        anyhow::ensure!(file.size <= ba2::MAX_ENTRY_BYTES, "{} is larger than 512 MiB, the most one file can be", file.source.display());
+    }
+    let total: u64 = files.iter().map(|file| file.size).sum();
+    anyhow::ensure!(total <= ba2::MAX_PACK_BYTES, "the bundle's files add up to {} MiB; one build can hold up to 1024 MiB", total.div_ceil(1024 * 1024));
+    Ok(())
 }
 
 /// Packs the recipe's members into the bundle's archives in its output folder.
@@ -228,40 +271,85 @@ pub fn plan(members: &[PathBuf]) -> Result<Plan> {
 ///
 /// # Errors
 /// Returns an error when the name is invalid (see [`check_name`]), there is no output folder or it is not an absolute path, the
-/// output folder is inside a member, [`plan`] fails, an archive exists and `replace` is unset, or packing or renaming fails. On any
-/// error the output folder is left as it was.
+/// output folder is inside a member, [`plan`] fails, an archive exists and `replace` is unset, or packing or renaming fails. On
+/// any error the archives in the output folder are left as they were. If even putting a set-aside archive back fails, the error
+/// says where it was kept.
 pub fn build(recipe: &Recipe, replace: bool) -> Result<Built> {
     let name = check_name(&recipe.name)?;
     let output = recipe.output_dir.as_deref().context("choose the folder the bundle goes to")?;
     anyhow::ensure!(output.is_absolute(), "give the output folder as a full path");
     let plan = plan(&recipe.members)?;
+    // Checked before the folder is made, since making it inside a member would already change the member.
+    let existing = output.ancestors().find_map(|folder| folder.canonicalize().ok()).context("the output folder's drive does not exist")?;
+    ensure_outside_members(&existing, &recipe.members)?;
     fs::create_dir_all(output).with_context(|| format!("creating {}", output.display()))?;
     let output = output.canonicalize()?;
-    for member in canonical_members(&recipe.members)? {
-        // The staging folder would otherwise sit inside a member and be packed into its own bundle on the next build.
-        anyhow::ensure!(!output.starts_with(&member), "the output folder cannot be inside the mod folder {}", member.display());
-    }
+    // Checked again because a path with `..` in it can end up somewhere else once its folders exist.
+    ensure_outside_members(&output, &recipe.members)?;
     let targets = [output.join(general_name(&name)), output.join(texture_name(&name))];
     if !replace {
         for target in &targets {
-            anyhow::ensure!(!target.exists(), "{} already exists; tick Replace to build over it", target.display());
+            ensure_absent(target)?;
         }
     }
-    let staging = output.join(format!(".b-for-bundle-{}", nanos()));
-    fs::create_dir(&staging).with_context(|| format!("creating {}", staging.display()))?;
-    let outcome = build_in(&plan, &targets, &staging);
-    let _ = fs::remove_dir_all(&staging);
-    let (general_count, texture_count, archives) = outcome?;
+    let mut staging = Staging::new(&output)?;
+    let (general_count, texture_count, archives) = build_in(&plan, &targets, &mut staging, replace)?;
     Ok(Built { archives, general_count, texture_count, members: recipe.members.len(), overrides: plan.overrides.len() })
+}
+
+/// Checks that nothing is at `target` yet, for a build that may not replace archives.
+///
+/// # Errors
+/// Returns an error that points to Replace when something is there.
+fn ensure_absent(target: &Path) -> Result<()> {
+    anyhow::ensure!(!target.exists(), "{} already exists; tick Replace to build over it", target.display());
+    Ok(())
+}
+
+/// Checks that the canonical path `output` is not inside a member. The staging folder would otherwise be packed into its own bundle
+/// on the next build.
+///
+/// # Errors
+/// Returns an error naming the member it is inside.
+fn ensure_outside_members(output: &Path, members: &[PathBuf]) -> Result<()> {
+    for member in canonical_members(members)? {
+        anyhow::ensure!(!output.starts_with(&member), "the output folder cannot be inside the mod folder {}", member.display());
+    }
+    Ok(())
+}
+
+/// A build's hidden staging folder, removed on drop so an error or a panic does not leave it behind.
+struct Staging {
+    /// The folder.
+    path: PathBuf,
+    /// Set when the folder holds the only copy of an earlier archive, so it must not be removed.
+    keep: bool,
+}
+
+impl Staging {
+    /// Creates a staging folder with a name of its own inside `output`.
+    ///
+    /// # Errors
+    /// Returns an error when the folder cannot be created.
+    fn new(output: &Path) -> Result<Self> {
+        let path = output.join(format!(".b-for-bundle-{}", nanos()));
+        fs::create_dir(&path).with_context(|| format!("creating {}", path.display()))?;
+        Ok(Self { path, keep: false })
+    }
+}
+
+impl Drop for Staging {
+    /// Removes the folder unless it must be kept.
+    fn drop(&mut self) { if !self.keep { let _ = fs::remove_dir_all(&self.path); } }
 }
 
 /// Merges, packs and swaps in the archives for [`build`], using `staging` for every intermediate file. `targets` holds the general
 /// and texture archive paths, in that order. Returns the entry counts and the archives written.
 ///
 /// # Errors
-/// Returns an error when copying, packing or renaming fails; archives that were set aside are then put back.
-fn build_in(plan: &Plan, targets: &[PathBuf; 2], staging: &Path) -> Result<(usize, usize, Vec<PathBuf>)> {
-    let merged = staging.join("merged");
+/// Returns an error when copying or packing fails, or for the reasons [`swap_in`] gives.
+fn build_in(plan: &Plan, targets: &[PathBuf; 2], staging: &mut Staging, replace: bool) -> Result<(usize, usize, Vec<PathBuf>)> {
+    let merged = staging.path.join("merged");
     for file in &plan.files {
         let target = merged.join(&file.relative);
         if let Some(parent) = target.parent() { fs::create_dir_all(parent)?; }
@@ -270,14 +358,29 @@ fn build_in(plan: &Plan, targets: &[PathBuf; 2], staging: &Path) -> Result<(usiz
             fs::copy(&file.source, &target).with_context(|| format!("copying {}", file.source.display()))?;
         }
     }
-    let built = staging.join("built");
+    let built = staging.path.join("built");
     fs::create_dir(&built)?;
     let wanted = [plan.general_count() > 0, plan.texture_count() > 0];
     let staged: Vec<Option<PathBuf>> = targets.iter().zip(wanted).map(|(target, wanted)| wanted.then(|| built.join(target.file_name().unwrap_or_default()))).collect();
     let (general_count, texture_count) = ba2::pack(&merged, staged[0].as_deref(), staged[1].as_deref())?;
+    let placed = swap_in(targets, &staged, staging, replace)?;
+    Ok((general_count, texture_count, placed))
+}
 
-    // Set the previous archives aside until the new ones are in place, so a failure can put them back.
-    let old = staging.join("old");
+/// Moves the finished archives in `staged` to their `targets` and returns the ones placed. A `None` in `staged` means the build makes
+/// no archive of that kind; an earlier one is then only removed. Earlier archives wait in the staging folder until the new ones are in
+/// place, and are put back if that fails.
+///
+/// # Errors
+/// Returns an error when a target is a folder, a target exists and `replace` is unset, or a rename fails. If an earlier archive cannot
+/// be put back, the staging folder is kept and the error says where the archive is.
+fn swap_in(targets: &[PathBuf; 2], staged: &[Option<PathBuf>], staging: &mut Staging, replace: bool) -> Result<Vec<PathBuf>> {
+    for target in targets {
+        // Checked again here, because another program can create the file while the archives are being packed.
+        if !replace { ensure_absent(target)?; }
+        anyhow::ensure!(!target.is_dir(), "{} is a folder; move it away or choose another bundle name", target.display());
+    }
+    let old = staging.path.join("old");
     fs::create_dir(&old)?;
     let mut set_aside: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut placed: Vec<PathBuf> = Vec::new();
@@ -289,7 +392,7 @@ fn build_in(plan: &Plan, targets: &[PathBuf; 2], staging: &Path) -> Result<(usiz
                 set_aside.push((target.clone(), aside));
             }
         }
-        for (target, staged) in targets.iter().zip(&staged) {
+        for (target, staged) in targets.iter().zip(staged) {
             let Some(staged) = staged else { continue };
             fs::rename(staged, target).with_context(|| format!("moving {} into place", target.display()))?;
             placed.push(target.clone());
@@ -298,10 +401,22 @@ fn build_in(plan: &Plan, targets: &[PathBuf; 2], staging: &Path) -> Result<(usiz
     })();
     if let Err(error) = swap {
         for path in &placed { let _ = fs::remove_file(path); }
-        for (path, aside) in &set_aside { let _ = fs::rename(aside, path); }
-        return Err(error);
+        return Err(match put_back(&set_aside) {
+            lost if lost.is_empty() => error,
+            lost => {
+                staging.keep = true;
+                let kept: Vec<String> = lost.iter().map(|path| path.display().to_string()).collect();
+                error.context(format!("could not put the previous archive back; it is kept at {}", kept.join(" and ")))
+            }
+        });
     }
-    Ok((general_count, texture_count, placed))
+    Ok(placed)
+}
+
+/// Moves set-aside archives back, given as pairs of the original path and where the archive is now. Tries all of them and returns the
+/// current paths of those that could not be moved.
+fn put_back(set_aside: &[(PathBuf, PathBuf)]) -> Vec<PathBuf> {
+    set_aside.iter().filter(|(path, aside)| fs::rename(aside, path).is_err()).map(|(_, aside)| aside.clone()).collect()
 }
 
 /// Canonicalizes the member folders and checks that each is a folder, listed once, and not inside another member.
@@ -325,13 +440,19 @@ fn canonical_members(members: &[PathBuf]) -> Result<Vec<PathBuf>> {
 /// Returns the folder a member's files are packed from: its top-level `Data` folder (any letter case) if it has one, else itself.
 ///
 /// # Errors
-/// Returns an error when the member folder cannot be read.
+/// Returns an error when the member folder cannot be read or has two `Data` folders that differ only in letter case, since only one
+/// of them could be packed.
 fn member_root(member: &Path) -> Result<PathBuf> {
+    let mut root: Option<PathBuf> = None;
     for entry in fs::read_dir(member).with_context(|| format!("reading {}", member.display()))? {
         let entry = entry?;
-        if entry.file_name().to_string_lossy().eq_ignore_ascii_case("data") && entry.file_type()?.is_dir() { return Ok(entry.path()); }
+        if entry.file_name().to_string_lossy().eq_ignore_ascii_case("data") && entry.file_type()?.is_dir() {
+            if let Some(other) = root.replace(entry.path()) {
+                anyhow::bail!("{} has two Data folders that differ only in letter case: {} and {}", member.display(), other.display(), entry.path().display());
+            }
+        }
     }
-    Ok(member.to_path_buf())
+    Ok(root.unwrap_or_else(|| member.to_path_buf()))
 }
 
 /// Returns true for operating-system metadata files that are never packed (see [`IGNORED_FILES`]).
@@ -341,6 +462,9 @@ fn is_ignored(path: &Path) -> bool {
 
 /// Returns true for DDS textures, which Fallout 76 keeps in DX10 archives.
 fn is_texture(path: &Path) -> bool { path.extension().is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case("dds")) }
+
+/// Returns true for plugins and archives, which the game does not load from inside a bundle (see [`LOOSE_ONLY_EXTENSIONS`]).
+fn is_loose_only(path: &Path) -> bool { path.extension().is_some_and(|ext| LOOSE_ONLY_EXTENSIONS.contains(&ext.to_string_lossy().to_ascii_lowercase().as_str())) }
 
 /// Returns the key two archive paths are compared by: lowercase, with forward slashes.
 fn fold_path(path: &Path) -> String { path.to_string_lossy().replace('\\', "/").to_lowercase() }
@@ -361,12 +485,7 @@ mod tests {
     /// Returns a recipe named `name` for `members` that writes into `dir/out`.
     fn recipe(dir: &TempDir, name: &str, members: Vec<PathBuf>) -> Recipe { Recipe { name: name.into(), members, output_dir: Some(dir.path().join("out")) } }
     /// Returns an archive's entry names, lowercase with forward slashes, sorted.
-    fn entries(path: &Path) -> Vec<String> {
-        let (_, list) = ba2::list(path).unwrap();
-        let mut list: Vec<String> = list.into_iter().map(|name| name.replace('\\', "/").to_lowercase()).collect();
-        list.sort();
-        list
-    }
+    fn entries(path: &Path) -> Vec<String> { ba2::reading::entries(path).into_keys().collect() }
     /// Returns the names in a folder, sorted.
     fn names_in(path: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(path).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
@@ -388,9 +507,7 @@ mod tests {
         let archive = dir.path().join("out/Scenery - Bundle.ba2");
         assert_eq!(built.archives, [archive.canonicalize().unwrap()]);
         assert_eq!(entries(&archive), ["meshes/pebble.nif", "meshes/rock.nif"]);
-        let check = dir.path().join("check");
-        ba2::extract(&archive, &check).unwrap();
-        assert_eq!(fs::read(check.join("meshes/rock.nif")).unwrap(), b"fixed rock");
+        assert_eq!(ba2::reading::entries(&archive)["meshes/rock.nif"].bytes, b"fixed rock");
         assert_eq!(names_in(&dir.path().join("out")), ["Scenery - Bundle.ba2"], "no staging folder is left behind");
     }
 
@@ -480,6 +597,7 @@ mod tests {
         let mut inside = recipe(&dir, "Pack", vec![a.clone()]);
         inside.output_dir = Some(a.join("out"));
         assert!(build(&inside, false).unwrap_err().to_string().contains("cannot be inside the mod folder"));
+        assert!(!a.join("out").exists(), "the refused output folder is not created in the member");
         let mut relative = recipe(&dir, "Pack", vec![a]);
         relative.output_dir = Some(PathBuf::from("out"));
         assert!(build(&relative, false).unwrap_err().to_string().contains("full path"));
@@ -507,5 +625,99 @@ mod tests {
         assert_eq!(names_in(dir.path()), ["scenery.json"], "no temporary file is left");
         let other = dir.write("other.json", b"[1, 2]");
         assert!(Recipe::load(&other).unwrap_err().to_string().contains("is not a bundle recipe"));
+    }
+
+    /// Regression: another program's JSON opened as an empty recipe, and saving then overwrote that file.
+    #[test]
+    fn other_json_objects_are_not_recipes() {
+        let dir = TempDir::new("foreign-json");
+        for (name, text) in [("package.json", r#"{"name": "app", "version": "1"}"#), ("extra.json", r#"{"name": "app", "members": [], "version": "1"}"#), ("empty.json", "{}")] {
+            let path = dir.write(name, text.as_bytes());
+            assert!(Recipe::load(&path).unwrap_err().to_string().contains("is not a bundle recipe"), "{name} was accepted");
+        }
+    }
+
+    /// Regression: with both `Data` and `data`, one was packed and the other silently left out. Linux only, because a Windows folder
+    /// cannot hold both.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn two_data_folders_in_one_member_are_refused() {
+        let dir = TempDir::new("two-data");
+        let a = member(&dir, "A", &[("Data/Meshes/a.nif", b"a"), ("data/Meshes/b.nif", b"b")]);
+        assert!(plan(&[a]).unwrap_err().to_string().contains("two Data folders"));
+    }
+
+    /// A file where another member has a folder is reported by the plan, with both members, in either order.
+    #[test]
+    fn a_file_where_another_member_has_a_folder_is_refused() {
+        let dir = TempDir::new("file-folder");
+        let a = member(&dir, "A", &[("Meshes/X", b"a")]);
+        let b = member(&dir, "B", &[("meshes/x/b.nif", b"b"), ("Meshes/x-ray.nif", b"c")]);
+        for members in [[a.clone(), b.clone()], [b, a]] {
+            let error = plan(&members).unwrap_err().to_string();
+            assert!(error.contains("is a file in") && error.contains("but a folder in"), "{error}");
+        }
+    }
+
+    /// The plan applies the packing limits to files, totals and counts, so nothing is copied for a bundle that cannot be built.
+    #[test]
+    fn the_plan_applies_the_packing_limits() {
+        let file = |size| PlannedFile { relative: "a".into(), source: "a".into(), member: 0, size };
+        assert!(check_limits(&[file(ba2::MAX_ENTRY_BYTES), file(ba2::MAX_PACK_BYTES - ba2::MAX_ENTRY_BYTES)]).is_ok());
+        assert!(check_limits(&[file(ba2::MAX_ENTRY_BYTES + 1)]).unwrap_err().to_string().contains("512 MiB"));
+        assert!(check_limits(&[file(ba2::MAX_ENTRY_BYTES), file(ba2::MAX_ENTRY_BYTES), file(1)]).unwrap_err().to_string().contains("1025 MiB"));
+        assert!(check_limits(&vec![file(0); ba2::MAX_ENTRIES + 1]).unwrap_err().to_string().contains("100001 files"));
+        let dir = TempDir::new("limits");
+        let a = member(&dir, "A", &[("Meshes/a.nif", b"abc")]);
+        assert_eq!(plan(&[a]).unwrap().files[0].size, 3);
+    }
+
+    /// Plugins and archives inside a member are listed, because the game does not load them from a bundle.
+    #[test]
+    fn plugins_and_archives_are_listed_as_loose_only() {
+        let dir = TempDir::new("loose-only");
+        let a = member(&dir, "A", &[("Foo - Main.BA2", b"x"), ("Foo.esm", b"x"), ("Meshes/a.nif", b"a")]);
+        assert_eq!(plan(&[a]).unwrap().loose_only, ["Foo - Main.BA2", "Foo.esm"]);
+    }
+
+    /// Regression: Replace deleted a folder that has the archive's name.
+    #[test]
+    fn replace_never_removes_a_folder() {
+        let dir = TempDir::new("folder-target");
+        let a = member(&dir, "A", &[("Meshes/a.nif", b"a")]);
+        let kept = dir.write("out/Pack - Bundle.ba2/keep.txt", b"keep");
+        assert!(build(&recipe(&dir, "Pack", vec![a]), true).unwrap_err().to_string().contains("is a folder"));
+        assert!(kept.is_file());
+        assert_eq!(names_in(&dir.path().join("out")), ["Pack - Bundle.ba2"]);
+    }
+
+    /// A swap that fails halfway puts the earlier archives back, and one without Replace leaves a file that appeared meanwhile alone.
+    #[test]
+    fn a_failed_swap_restores_the_earlier_archives() {
+        let dir = TempDir::new("swap");
+        let targets = [dir.write("out/a.ba2", b"old a"), dir.write("out/b.ba2", b"old b")];
+        let mut staging = Staging::new(&dir.path().join("out")).unwrap();
+        let staged = [Some(dir.write("new/a.ba2", b"new a")), Some(dir.path().join("new/missing.ba2"))];
+        assert!(swap_in(&targets, &staged, &mut staging, false).unwrap_err().to_string().contains("already exists"));
+        assert!(swap_in(&targets, &staged, &mut staging, true).unwrap_err().to_string().contains("into place"));
+        assert_eq!((fs::read(&targets[0]).unwrap(), fs::read(&targets[1]).unwrap()), (b"old a".to_vec(), b"old b".to_vec()));
+        drop(staging);
+        assert_eq!(names_in(&dir.path().join("out")), ["a.ba2", "b.ba2"]);
+    }
+
+    /// Regression: an earlier archive that could not be put back was deleted with the staging folder.
+    #[test]
+    fn an_archive_that_cannot_be_put_back_is_kept() {
+        let dir = TempDir::new("put-back");
+        let aside = dir.write("old/a.ba2", b"old");
+        dir.write("blocked/file", b"x");
+        let lost = put_back(&[(dir.path().join("blocked"), aside.clone())]);
+        assert_eq!(lost, std::slice::from_ref(&aside), "a folder in the way stops the rename");
+        assert_eq!(fs::read(&aside).unwrap(), b"old");
+        let mut staging = Staging::new(dir.path()).unwrap();
+        staging.keep = true;
+        let path = staging.path.clone();
+        drop(staging);
+        assert!(path.is_dir(), "a kept staging folder survives");
     }
 }

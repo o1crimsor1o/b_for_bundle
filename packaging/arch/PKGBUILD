@@ -1,0 +1,54 @@
+# Maintainer: o1crimsor1o
+#
+# Builds the latest main branch from GitHub.
+#   cd packaging/arch && makepkg -si
+# `make aur` from the repository root builds the checkout's HEAD instead.
+
+pkgname=b-for-bundle-git
+_repo=b_for_bundle
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Pack several loose-file Fallout 76 mods into one shared BA2'
+arch=('x86_64')
+url='https://github.com/o1crimsor1o/b_for_bundle'
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'hicolor-icon-theme' 'libglvnd' 'libxkbcommon' 'xdg-desktop-portal')
+optdepends=('wayland: run on Wayland'
+            'libxcursor: run on X11'
+            'libxi: run on X11'
+            'libxrandr: run on X11'
+            'libxkbcommon-x11: run on X11'
+            'zenity: file dialogs when no desktop portal answers')
+makedepends=('git' 'rustup')
+provides=('b-for-bundle')
+conflicts=('b-for-bundle')
+source=("$_repo::git+https://github.com/o1crimsor1o/$_repo.git#branch=main")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$_repo"
+  local version
+  version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+  printf '%s.r%s.g%s' "$version" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$_repo"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$_repo"
+  make build CARGO_ARGS=--frozen
+}
+
+check() {
+  cd "$_repo"
+  make test CARGO_ARGS=--frozen
+}
+
+package() {
+  cd "$_repo"
+  make install DESTDIR="$pkgdir" PREFIX=/usr CARGO_ARGS=--frozen
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

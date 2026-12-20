@@ -1,0 +1,19 @@
+#!/usr/bin/make -f
+
+%:
+	dh $@ --buildsystem=makefile
+
+override_dh_auto_build:
+	$(MAKE) build CARGO_ARGS=--frozen
+
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	$(MAKE) test CARGO_ARGS=--frozen
+endif
+
+override_dh_auto_install:
+	$(MAKE) install DESTDIR="$(CURDIR)/debian/b-for-bundle" PREFIX=/usr CARGO_ARGS=--frozen
+
+# The release builds carry no debug information, so there is no -dbgsym package to make.
+override_dh_strip:
+	dh_strip --no-automatic-dbgsym

@@ -1,0 +1,2 @@
+// The program's icon in Explorer. Windows shows the icon with the lowest number.
+1 ICON "b-for-bundle.ico"
