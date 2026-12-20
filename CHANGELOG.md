@@ -2,7 +2,7 @@
 
 Newest version first. The version number in Cargo.toml is bumped together with every entry here.
 
-## Unreleased
+## 0.1.0
 
 - First version: pack several loose-file mod folders into `<name> - Bundle.ba2` and, when there are DDS textures,
   `<name> - Bundle - Textures.ba2`. Members merge in load order (a later one wins a shared file), a member's top-level

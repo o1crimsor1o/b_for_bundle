@@ -16,6 +16,20 @@ Use **B for Bundle** to pack loose-file mods into one BA2. Use [B for Brahmin Ma
 to choose, arrange and deploy mods, [Item Search](https://github.com/o1crimsor1o/b_for_item_search) to find gear across your
 characters, or [Publisher and Pack Installer](https://github.com/o1crimsor1o/b_for_brahmin_downloader) to share or install a mod pack.
 
+## Download
+
+Get the files from the [latest release](https://github.com/o1crimsor1o/b_for_bundle/releases/latest):
+
+| System | File | Install |
+| --- | --- | --- |
+| Windows | `b-for-bundle-0.1.0-windows-x64.exe` | No installer: save it anywhere and run it |
+| Debian, Ubuntu | `b-for-bundle_0.1.0+local1_amd64.deb` | `sudo apt install ./b-for-bundle_*.deb` |
+| Fedora | `b-for-bundle-0.1.0-1.fc*.x86_64.rpm` | `sudo dnf install ./b-for-bundle-*.rpm` |
+| Arch, CachyOS | `b-for-bundle-git-0.1.0*.pkg.tar.zst` | `sudo pacman -U b-for-bundle-git-*.pkg.tar.zst` |
+
+The Windows program is unsigned, so SmartScreen may warn about an unknown publisher. Choose **More info**, then **Run anyway**.
+`SHA256SUMS` lists the checksums.
+
 ## Make a bundle
 
 1. Type a **Bundle name**, such as `Scenery`.
